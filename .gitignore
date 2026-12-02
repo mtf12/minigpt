@@ -1,7 +1,14 @@
 __pycache__/
 *.py[cod]
 .DS_Store
-# Generated datasets
+.ipynb_checkpoints/
+
+# Generated when the notebook runs: too big for GitHub, and every run rebuilds them
 datasets/cleaned/
 datasets/splits/
+token_caches/
 models/training/artifacts/
+
+# Checkpoints and half-written files, wherever they end up
+*.pt
+*.tmp

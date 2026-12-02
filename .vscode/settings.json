@@ -1,8 +1,0 @@
-{
-    "python.analysis.extraPaths": [
-        "./models/preprocessing",
-        "./models/tokenizer",
-        "./models/gpt",
-        "./models/training"
-    ]
-}

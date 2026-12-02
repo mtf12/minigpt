@@ -51,7 +51,8 @@ def generate_samples(prompts):
     print("\n### 13) Text from the best model")
     device = gpt_model.select_device()
     checkpoint = torch.load(config.BEST_MODEL_PATH, map_location=device, weights_only=True)
-    model = gpt_model.GPTModel().to(device)
+    shape = checkpoint.get("model_config")  # the model exactly as it was trained, whatever gpt_config.py says now
+    model = (gpt_model.GPTModel(**shape) if shape else gpt_model.GPTModel()).to(device)
     model.load_state_dict(checkpoint["model"])
     model.eval()
     progress = checkpoint["progress"]

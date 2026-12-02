@@ -18,6 +18,14 @@ def select_device():
     return torch.device("cpu")
 
 
+# Tokens that would complete an n-gram that already appeared in `sequence` (so the next token cannot repeat it).
+def banned_ngram_tokens(sequence, n):
+    if len(sequence) < n:
+        return []
+    prefix = sequence[len(sequence) - (n - 1):]
+    return list({sequence[i + n - 1] for i in range(len(sequence) - n + 1) if sequence[i:i + n - 1] == prefix})
+
+
 # Build a GPT model with configurable dimensions for small CPU tests.
 class GPTModel(nn.Module):
     # Create embeddings, transformer blocks, final norm and the tied output layer.
@@ -25,6 +33,9 @@ class GPTModel(nn.Module):
                  n_layer=config.N_LAYER, n_head=config.N_HEAD, d_model=config.D_MODEL,
                  context_length=config.CONTEXT_LENGTH, dropout=config.DROPOUT):
         super().__init__()
+        # The shape of this model, saved inside every checkpoint so it can be rebuilt without gpt_config.py.
+        self.model_config = {"vocab_size": vocab_size, "pad_id": pad_id, "eos_id": eos_id, "n_layer": n_layer,
+                             "n_head": n_head, "d_model": d_model, "context_length": context_length, "dropout": dropout}
         self.vocab_size = vocab_size
         self.pad_id = pad_id
         self.eos_id = eos_id
@@ -77,16 +88,40 @@ class GPTModel(nn.Module):
         embeddings = self.token_embedding.weight.numel() + self.position_embedding.weight.numel()
         return total, total - embeddings
 
-    # Sample next tokens with temperature and top-k, stopping when EOS is generated.
-    def generate(self, ids, max_new_tokens=config.MAX_NEW_TOKENS, temperature=config.TEMPERATURE, top_k=config.TOP_K):
+    # Sample next tokens with temperature, top-k and top-p, discouraging repeats, stopping when EOS is generated.
+    def generate(self, ids, max_new_tokens=config.MAX_NEW_TOKENS, temperature=config.TEMPERATURE, top_k=config.TOP_K,
+                 top_p=config.TOP_P, repetition_penalty=config.REPETITION_PENALTY,
+                 repetition_window=config.REPETITION_WINDOW, no_repeat_ngram_size=config.NO_REPEAT_NGRAM_SIZE):
         with torch.no_grad():
             for _ in range(max_new_tokens):
                 logits, _ = self(ids[:, -self.context_length:])
-                logits = logits[:, -1, :] / temperature
+                logits = logits[:, -1, :].float()
+
+                if repetition_penalty != 1.0:
+                    recent = ids[:, -repetition_window:]
+                    scores = torch.gather(logits, 1, recent)
+                    scores = torch.where(scores < 0, scores * repetition_penalty, scores / repetition_penalty)
+                    logits.scatter_(1, recent, scores)
+
+                if no_repeat_ngram_size > 1:
+                    for row in range(ids.size(0)):
+                        banned = banned_ngram_tokens(ids[row].tolist(), no_repeat_ngram_size)
+                        if banned:
+                            logits[row, banned] = float("-inf")
+
+                logits = logits / temperature
 
                 if top_k is not None:
                     values, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                     logits[logits < values[:, -1:]] = float("-inf")
+
+                if top_p is not None and top_p < 1.0:
+                    sorted_logits, sorted_index = torch.sort(logits, descending=True)
+                    sorted_probabilities = F.softmax(sorted_logits, dim=-1)
+                    # drop a token when the tokens before it already hold top_p of the probability (the best token is always kept)
+                    drop = sorted_probabilities.cumsum(dim=-1) - sorted_probabilities > top_p
+                    sorted_logits[drop] = float("-inf")
+                    logits = torch.full_like(logits, float("-inf")).scatter(1, sorted_index, sorted_logits)
 
                 probabilities = F.softmax(logits, dim=-1)
                 next_id = torch.multinomial(probabilities, num_samples=1)

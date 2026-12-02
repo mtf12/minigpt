@@ -152,8 +152,13 @@ def tokenizer_fingerprint(path=None):
 
 # Everything a training run needs, and everything a checkpoint saves: model, optimizer, scaler and progress.
 def new_run(model, device):
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.LEARNING_RATE, betas=(config.BETA1, config.BETA2),
-                                  weight_decay=config.WEIGHT_DECAY)
+    # Weight decay only on matrices and embeddings (2-D); biases and LayerNorm (1-D) are not pulled towards 0.
+    # model.parameters() lists the tied token embedding / output weight once.
+    decayed = [p for p in model.parameters() if p.dim() >= 2]
+    plain = [p for p in model.parameters() if p.dim() < 2]
+    optimizer = torch.optim.AdamW([{"params": decayed, "weight_decay": config.WEIGHT_DECAY},
+                                   {"params": plain, "weight_decay": 0.0}],
+                                  lr=config.LEARNING_RATE, betas=(config.BETA1, config.BETA2))
     scaler = torch.amp.GradScaler("cuda", enabled=device.type == "cuda")  # does nothing when not on CUDA
     progress = {
         "epoch": 0, "step": 0, "global_step": 0,          # where training is
@@ -171,6 +176,7 @@ def save_checkpoint(path, run):
     temp_path = path.with_suffix(".tmp")
     torch.save({
         "model": run["model"].state_dict(),
+        "model_config": run["model"].model_config,  # n_layer, n_head, d_model... so the checkpoint can always be rebuilt
         "optimizer": run["optimizer"].state_dict(),
         "scaler": run["scaler"].state_dict(),
         "progress": run["progress"],
@@ -196,6 +202,10 @@ def load_checkpoint(path, run):
     if checkpoint["progress"]["tokenizer"] != tokenizer_fingerprint():
         sys.exit(f"{path.name} was trained with another tokenizer.json. Run the notebook from the top "
                  "(stages 1-7 rebuild the same splits and tokenizer) before resuming.")
+    saved_shape = checkpoint.get("model_config")
+    if saved_shape is not None and saved_shape != run["model"].model_config:
+        sys.exit(f"{path.name} was trained with the model {saved_shape}, but gpt_config.py now builds "
+                 f"{run['model'].model_config}. Restore gpt_config.py or start a new run.")
     run["model"].load_state_dict(checkpoint["model"])
     run["optimizer"].load_state_dict(checkpoint["optimizer"])
     if run["scaler"].is_enabled() and checkpoint["scaler"]:  # the scaler is only used (and saved) on CUDA

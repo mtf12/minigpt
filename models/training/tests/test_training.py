@@ -83,6 +83,17 @@ def run_checks():
         check("[data] a short last window is padded", ids[1, 3:].eq(config.PAD_ID).all().item()
               and targets[1, 3:].eq(config.PAD_ID).all().item(), f"{ids[1].tolist()}")
 
+        # ---------- optimizer ----------
+        optimizer_run = tiny_run()
+        decayed_group, plain_group = optimizer_run["optimizer"].param_groups
+        every_parameter = {id(p) for p in optimizer_run["model"].parameters()}
+        check("[optimizer] weight decay covers matrices and embeddings only, never biases or LayerNorm",
+              {id(p) for p in decayed_group["params"]} | {id(p) for p in plain_group["params"]} == every_parameter
+              and not {id(p) for p in decayed_group["params"]} & {id(p) for p in plain_group["params"]}
+              and all(p.dim() >= 2 for p in decayed_group["params"]) and all(p.dim() < 2 for p in plain_group["params"])
+              and decayed_group["weight_decay"] == config.WEIGHT_DECAY and plain_group["weight_decay"] == 0.0,
+              f"{len(decayed_group['params'])} decayed, {len(plain_group['params'])} not")
+
         # ---------- one update ----------
         whole, split = tiny_run(), tiny_run()
         config.MICRO_BATCH_SIZE = 4
@@ -113,6 +124,11 @@ def run_checks():
               f"validation loss {history[0]['validation']['loss']:.3f} -> {history[1]['validation']['loss']:.3f}")
         check("[fit] the last checkpoint and the best model are saved",
               config.LAST_CHECKPOINT_PATH.exists() and config.BEST_MODEL_PATH.exists())
+        saved = torch.load(config.LAST_CHECKPOINT_PATH, map_location=DEVICE, weights_only=True)
+        check("[fit] the checkpoint stores the model shape, so it can be rebuilt without gpt_config.py",
+              saved["model_config"] == straight["model"].model_config
+              and list(gpt_model.GPTModel(**saved["model_config"]).state_dict()) == list(straight["model"].state_dict()),
+              f"{saved['model_config']}")
         check("[fit] the tokenizer of the run is saved next to the checkpoints",
               config.SAVED_TOKENIZER_PATH.read_bytes() == config.TOKENIZER_PATH.read_bytes())
         straight_history = json.loads(config.HISTORY_PATH.read_text())
