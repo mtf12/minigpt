@@ -12,3 +12,13 @@ models/training/artifacts/
 # Checkpoints and half-written files, wherever they end up
 *.pt
 *.tmp
+
+# Local environments and test output
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/

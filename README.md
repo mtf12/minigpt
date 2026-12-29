@@ -6,13 +6,9 @@ cleaning the data, balancing the two languages, training a shared BPE tokenizer,
 The model was trained three times. The final run (35.4M parameters) reached a **validation loss of 3.8123**
 after 7 epochs, and a **test loss of 3.8029** (perplexity 44.8) on articles it never saw.
 
-**Status**
+[Evaluation](#final-evaluation-test-split-per-language) · [Architecture](#model) · [Run locally](#how-to-run) · [Tests](#tests)
 
-- [x] Data preparation: cleaning, language balancing, train / val / test splits
-- [x] Tokenizer (one 32k vocabulary for both languages)
-- [x] GPT model, from scratch
-- [x] Training: three runs, final run finished
-- [x] Final evaluation on the test split, per language
+The [saved notebook](models/data_pipeline.ipynb) contains the historical outputs. You can inspect them on GitHub without training. The repository includes the trained tokenizer. Model weights are separate.
 
 ## Results
 
@@ -38,10 +34,10 @@ Validation loss after each epoch:
 | Run 2 | 4.92 | 4.26 | 4.06 | 3.95 | 3.88 | 3.84 | 3.82 |
 | Run 3 | 4.91 | 4.25 | 4.05 | 3.94 | 3.87 | 3.83 | 3.81 |
 
-How to read this:
+Interpreting the curves
 
-- **No overfitting.** In every run, train and validation loss stay together all the way. The model is limited by its size and the amount of data, not by memorizing.
-- **Still learning at the end.** Validation loss was still going down at epoch 7 (3.83 → 3.81), so more data or more training would still help.
+- The training and validation curves show no clear divergence over these seven epochs. This observation cannot rule out memorization.
+- Validation loss fell from 3.83 to 3.81 in the final epoch of run 3. The effect of training longer was not measured.
 - **Random guess is 10.4.** The loss at the first update is about 10.4 (ln 32,000), and it ends at 3.81.
 
 ## Final evaluation: test split, per language
@@ -54,13 +50,12 @@ The best model (run 3, epoch 7) on the test split, measured on Arabic and Englis
 | English | 18,434 | 4,705,072 | 3.3597 | 38.84% | 28.78 | 1.227 |
 | Both | 21,508 | 8,830,368 | 3.8029 | 34.28% | 44.83 | 1.430 |
 
-The same measurement on the validation split gives Arabic 4.3222, English 3.3558 and both 3.8125, which matches the 3.8123
-recorded during training, so the evaluation is consistent with the training. Results are saved in `evaluation.json`.
+The training loop selected epoch 7 by the lowest validation loss (3.8123). Evaluating validation articles in separate language streams gives 3.8125. Splitting streams changes context boundaries. The held-out test result is 3.8029. Accuracy measures next-token prediction.
 
-- **The result holds on unseen data.** Test loss (3.8029) is as good as validation loss (3.8125). The best epoch was the last one, so nothing was picked using the validation split.
+The combined loss weights each stream by its prediction targets (8,830,366 in total). Perplexity is the exponential of that loss. The evaluation script writes the breakdown to `evaluation.json`.
+
 - **Arabic is harder than English for this model.** Its loss is 4.31 against 3.36. Perplexities of two languages cannot be compared directly, because an Arabic token covers fewer characters than an English one. Per character the gap is smaller but still there: 1.68 against 1.23 bits, about 37% more for Arabic.
   Likely reasons (not tested): Arabic Wikipedia text is more varied than Simple English Wikipedia, Arabic words carry more inflection, and Arabic has slightly fewer training tokens (47% vs 53%).
-- **The combined number (3.80) mixes two different scores.** It is weighted by tokens, and English has more of them, so the per-language numbers describe the model more honestly.
 
 ## The three runs
 
@@ -73,7 +68,7 @@ Result: validation loss 4.3210 → **3.8174** (−0.50), perplexity 75 → 45, a
 Training took about 3 hours on Kaggle (≈ 26 min 50 s per epoch, ≈ 2.95 s per update).
 Size and learning rate were changed together, so this run cannot say how much of the gain came from each.
 
-A problem came up when moving to this run: training resumes from the last checkpoint automatically, and it tried to load the
+A problem came up when moving to this run: the notebook requests automatic resume, and it tried to load the
 old 384-wide checkpoint into the new 512-wide model, which fails with a size mismatch. The old checkpoints were deleted and the model was trained from scratch.
 
 **Run 3: final run.** Same model and data as run 2, with these changes:
@@ -157,62 +152,63 @@ The token embedding is shared with the output layer, which saves one 32,000 × w
 ### Training
 
 - Every epoch shuffles all 256-token windows of the train split and visits each once. The test split is never read during training.
-- One update is 512 windows (~131k tokens), summed from 32 micro-batches of 16. 7 epochs show the model ~500M tokens (~14 per parameter) from 71.6M unique train tokens.
+- One update is 512 windows (~131k tokens), summed from 32 micro-batches of 16. 7 epochs show the model ~500M tokens (~14 per parameter) from a training stream of 71.6M tokens.
 - AdamW (β = 0.9 / 0.95), peak learning rate 6e-4, linear warmup over 200 updates, then cosine down to 6e-5. Gradient clipping at 1.0. Float16 mixed precision on CUDA.
 - Validation loss, accuracy and perplexity are measured after every epoch, and the best epoch is kept as `best_model.pt`.
-- The last checkpoint (weights, optimizer, position inside the epoch) is saved every 15 minutes and after every epoch, through a temporary file so a dropped session never leaves a broken one. Training continues from the exact next update. A test checks that a resumed run ends with the same weights as a run that never stopped.
+- The last checkpoint (weights, optimizer, position inside the epoch) is saved every 15 minutes and after every epoch, through a temporary file so a dropped session never leaves a broken one. The training loop resumes at the next update. A small CPU test checks the resulting weights. GPU RNG state is not saved, so exact GPU replay is not guaranteed.
 - `history.json` keeps the loss of every update across sessions. The run's `tokenizer.json` is saved next to the checkpoints, and a checkpoint refuses to be used with any other tokenizer.
 - The trained weights are not in this repository: the weights alone are ~142 MB in float32, and every checkpoint is ~425 MB because it also holds the optimizer state. Both are over GitHub's 100 MB file limit. Run the training to reproduce them.
 
 ## Limitations
 
-- 35M parameters, a 256-token context and ~72M unique training tokens: the model writes fluent text but invents facts.
+- 35M parameters, a 256-token context and ~72M training tokens per epoch: the model writes fluent text but invents facts.
 - The Arabic data is the first rows of the dataset, not a random sample; about 97% of Arabic Wikipedia is unused.
 - The two sources differ in style: Simple English Wikipedia uses short, easy sentences, while Arabic Wikipedia is written for a general adult audience.
 - Each configuration was trained once, so small differences between runs (like 3.8174 vs 3.8123) are not conclusive.
 
 ## How to run
 
-```bash
-pip install -r requirements.txt
+### Quick check on CPU
 
+Run these commands from the repository root with Python 3.11 on macOS or Linux. Tests use small fixtures and the bundled tokenizer. They do not need Git LFS downloads, the notebook, a GPU or a trained checkpoint.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt pytest
+python -m pytest -q models/*/tests
+```
+
+### Reproduce the pipeline in a separate working copy
+
+For a fresh training run, install Git LFS and run `git lfs pull` in the clone. Check that the two Parquet files contain data before preprocessing. Retraining the tokenizer replaces the bundled file. A new training run can replace saved checkpoints. Keep previous runs and their matching tokenizers in a separate directory.
+
+```bash
 # data preparation: everything, with the reports
 python models/preprocessing/run_preprocessing.py
 
-# data preparation: cleaning, balancing and splitting only
-python models/preprocessing/run_preprocessing.py --skip-reports
-
-# tokenizer: train, then measure on the validation split (needs datasets/splits/)
+# train the shared tokenizer and measure it on validation articles
 python models/tokenizer/run_tokenizer.py
 
-# tokenizer: also compare 16k / 24k / 32k / 48k vocabularies (slow)
-python models/tokenizer/run_tokenizer.py --benchmark
-
-# GPT model: run a validation forward pass and short Arabic / English generations
+# GPT model: check a randomly initialized model on validation examples
 python models/gpt/run_gpt.py
 
 # training: cache train / validation tokens, then train and save checkpoints
 python models/training/run_training.py
 
-# run one epoch as a shorter check
-python models/training/run_training.py --epochs 1
-
-# resume training from the latest checkpoint
-python models/training/run_training.py --resume
-
-# final evaluation of the best model, per language (validation and test); saves evaluation.json
-cd models/training && python -c "import evaluate_model; evaluate_model.run_evaluation()"
+# final evaluation of the best model, per language
+(cd models/training && python -c "import evaluate_model; evaluate_model.run_evaluation()")
 ```
 
-Or open the [notebook](models/data_pipeline.ipynb) and run the cells in order, locally or on Google Colab / Kaggle.
+Optional flags for separate experiments: `--skip-reports` for preprocessing, `--benchmark` for vocabulary comparisons, and `--epochs 1` for a shorter training run. To continue a compatible run, use `python models/training/run_training.py --resume` with the original schedule and matching tokenizer. Without a last checkpoint this starts a new run.
 
-**Before running the notebook, set your own paths.** The setup cells point to the author's folders. In the local setup cell, change
-`project_root` to the folder where you cloned this repository. On Colab, use the first cell instead (it is commented out: uncomment it,
-and comment out the local one).
+### Notebook paths
+
+The local setup searches the current directory and its parents for `models/data_pipeline.ipynb`. Start the kernel inside the repository. Paths printed in saved outputs describe the original machines and are retained for the historical record. For Colab, use the commented Drive setup instead of the local setup and adjust the Drive folder. Review paths and checkpoint locations before starting a new experiment.
 
 ### What is not in this repository
 
-Everything below is too big for GitHub, and the notebook rebuilds it on your machine when the cells run in order:
+These generated directories are excluded from Git. Sizes are approximate for the recorded run.
 
 | Folder | Made by | Size here |
 |---|---|---|
@@ -225,10 +221,10 @@ What is in the repository: the code, the notebook with the outputs of the final 
 (`models/tokenizer/artifacts/tokenizer.json`, cell 7 rebuilds the same one), and the raw data.
 The raw data lives in `datasets/raw/ar.parquet` and `datasets/raw/en.parquet`, is stored with Git LFS (run `git lfs install` before cloning) and is never modified.
 
-Set `MINIGPT_ARTIFACTS_DIR` to move the token caches, or `MINIGPT_CHECKPOINTS_DIR` to move the checkpoints independently.
+For the CLI, `MINIGPT_ARTIFACTS_DIR` defaults to `models/training/artifacts/` and holds the token caches. Checkpoints default to the same location unless `MINIGPT_CHECKPOINTS_DIR` is set separately. The notebook sets both explicitly.
 
 **On Google Colab:** upload the project folder to Google Drive as `My Drive/minigpt` (`datasets/raw/` must be there). Open `models/data_pipeline.ipynb`
-with a GPU runtime, use the Colab setup cell as described above and run all cells. Checkpoints and token caches are saved on Drive,
+with a GPU runtime, configure the Colab setup as described above and use a dedicated experiment directory. Checkpoints and token caches are saved on Drive,
 so if the session drops, run the setup cell and the training cell again and training continues from the last checkpoint.
 
 To generate text locally, put `best_model.pt` and its `tokenizer.json` in `models/training/artifacts/` and run cell 13
@@ -260,12 +256,14 @@ Every encoded article starts with `<|bos|>` and ends with `<|eos|>`; `<|pad|>` i
 
 ## Tests
 
+[GitHub Actions](.github/workflows/ci.yml) runs the Python tests on CPU. The suite includes a check of target-weighted bilingual metrics in [test_evaluation.py](models/training/tests/test_evaluation.py).
+
 ```bash
 python models/preprocessing/tests/test_cleaning.py           # 12 cleaning cases (6 Arabic, 6 English), printed before / after
 python models/preprocessing/tests/test_balance_and_split.py  # balancing and splitting on small fake data
 python models/tokenizer/tests/test_tokenizer.py              # round trip, normalization of new text, special tokens
 python models/gpt/tests/test_gpt.py                          # shapes, loss, causality, padding, tying and CPU overfit
-python models/training/tests/test_training.py                # token cache, windows, accumulation, weight-decay groups, learning rate, exact resume, saved model shape, per-language evaluation, history
+python models/training/tests/test_training.py                # token cache, windows, accumulation, weight-decay groups, learning rate, CPU resume, saved model shape, history
 ```
 
-All also run with `pytest`.
+Use the quick check above to include the combined-metrics regression test.
