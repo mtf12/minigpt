@@ -1,5 +1,7 @@
 # miniGPT: a bilingual (Arabic + English) GPT built from scratch
 
+**[View the training notebook and saved results](models/data_pipeline.ipynb)**
+
 A small GPT trained from scratch on Arabic and English Wikipedia text. The project covers the whole path:
 cleaning the data, balancing the two languages, training a shared BPE tokenizer, building the model, and training it.
 
